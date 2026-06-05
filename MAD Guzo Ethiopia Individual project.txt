@@ -1,0 +1,585 @@
+MAD INDIVIDUAL PROJECT
+Name:- Henok Abebe Id No.:- CoScW/0031/14 
+ Finalized Source Code of Chapter 1, 2, 3 and 4 
+➢ Structured according to the architectural requirements.
+Project Configuration
+build.gradle (Module: app) adding these dependencies to enable Material Design, Room, Security, 
+WorkManager, and Lifecycle components.
+groovy
+dependencies {
+ implementation 'androidx.appcompat:appcompat:1.6.1'
+ implementation 'com.google.android.material:material:1.11.0'
+ implementation 'androidx.constraintlayout:constraintlayout:2.1.4'
+ 
+ // Lifecycle & ViewModel
+ implementation 'androidx.lifecycle:lifecycle-runtime:2.6.2'
+ implementation 'androidx.lifecycle:lifecycle-viewmodel:2.6.2'
+ 
+ // Room Database
+ def room_version = "2.6.1"
+ implementation "androidx.room:room-runtime:$room_version"
+ annotationProcessor "androidx.room:room-compiler:$room_version"
+ 
+ // WorkManager
+ implementation 'androidx.work:work-runtime:2.9.0'
+ 
+ // Security (Encrypted SharedPreferences)
+ implementation "androidx.security:security-crypto:1.1.0-alpha06"
+ 
+ // Splash Screen API
+ implementation 'androidx.core:core-splashscreen:1.0.1'
+}
+AndroidManifest.xml Configuration for permissions and the Content Provider.
+xml
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+ xmlns:tools="http://schemas.android.com/tools">
+ <!-- Permissions -->
+ <uses-permission android:name="android.permission.INTERNET" />
+ <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+ <uses-permission android:name="android.permission.READ_CONTACTS" />
+ 
+ <!-- Android 13+ Photo Picker does not require READ_EXTERNAL_STORAGE -->
+ <!-- Android 12+ needs to explicitly export components -->
+ 
+ <application
+ android:allowBackup="true"
+ android:dataExtractionRules="@xml/data_extraction_rules"
+ android:fullBackupContent="@xml/backup_rules"
+ android:icon="@mipmap/ic_launcher"
+ android:label="@string/app_name"
+ android:roundIcon="@mipmap/ic_launcher_round"
+ android:supportsRtl="true"
+ android:theme="@style/Theme.GuzoEthiopia"
+ tools:targetApi="31">
+ 
+ <activity
+ android:name=".MainActivity"
+ android:exported="true"
+ android:theme="@style/Theme.GuzoEthiopia">
+ <intent-filter>
+ <action android:name="android.intent.action.MAIN" />
+ <category android:name="android.intent.category.LAUNCHER" />
+ </intent-filter>
+ </activity>
+ <activity android:name=".DetailsActivity" />
+ 
+ <!-- Content Provider -->
+ <provider
+ android:name=".provider.GuzoProvider"
+ android:authorities="com.guzo.ethiopia.provider"
+ android:exported="true" />
+ <!-- Background Service for Audio -->
+ <service android:name=".service.AudioService" android:exported="false" />
+ </application>
+</manifest>
+1. Data Layer (Room Database & Entities)
+Region.java (Entity)
+java
+package com.guzo.ethiopia.data.model;
+import androidx.room.Entity;
+import androidx.room.PrimaryKey;
+@Entity(tableName = "regions")
+public class Region {
+ @PrimaryKey(autoGenerate = true)
+ private int id;
+ private String name;
+ private String description;
+ private int imageResId; // Using drawable resources for offline capability
+ private String type; // National Park, Lake, etc.
+ // Constructor, Getters, Setters
+ public Region(int id, String name, String description, int imageResId, String type) {
+ this.id = id;
+ this.name = name;
+ this.description = description;
+ this.imageResId = imageResId;
+ this.type = type;
+ }
+ // ... standard getters and setters omitted for brevity
+ public int getId() { return id; }
+ public String getName() { return name; }
+ public String getDescription() { return description; }
+ public int getImageResId() { return imageResId; }
+}
+VisitedPlace.java (The Historian Entity)
+java
+package com.guzo.ethiopia.data.model;
+import androidx.room.Entity;
+import androidx.room.PrimaryKey;
+@Entity(tableName = "visited_places")
+public class VisitedPlace {
+ @PrimaryKey(autoGenerate = true)
+ private int _id;
+ private String regionName;
+ private String dateVisited; // ISO-8601
+ private int rating; // 1-5
+ private String journalEntry;
+ // Constructor, Getters, Setters
+ public VisitedPlace(String regionName, String dateVisited, int rating, String journalEntry) {
+ this.regionName = regionName;
+ this.dateVisited = dateVisited;
+ this.rating = rating;
+ this.journalEntry = journalEntry;
+ }
+ // ... getters/setters
+}
+AppDatabase.java (Room Database)
+java
+package com.guzo.ethiopia.data;
+import android.content.Context;
+import androidx.room.Database;
+import androidx.room.Room;
+import androidx.room.RoomDatabase;
+import com.guzo.ethiopia.data.dao.RegionDao;
+import com.guzo.ethiopia.data.dao.VisitedPlaceDao;
+import com.guzo.ethiopia.data.model.Region;
+import com.guzo.ethiopia.data.model.VisitedPlace;
+@Database(entities = {Region.class, VisitedPlace.class}, version = 1)
+public abstract class AppDatabase extends RoomDatabase {
+ 
+ private static volatile AppDatabase INSTANCE;
+ 
+ public abstract RegionDao regionDao();
+ public abstract VisitedPlaceDao visitedPlaceDao();
+ public static AppDatabase getDatabase(final Context context) {
+ if (INSTANCE == null) {
+ synchronized (AppDatabase.class) {
+ if (INSTANCE == null) {
+ INSTANCE = Room.databaseBuilder(context.getApplicationContext(),
+ AppDatabase.class, "guzo_ethiopia_db")
+ .fallbackToDestructiveMigration()
+ .build();
+ }
+ }
+ }
+ return INSTANCE;
+ }
+}
+2. View Layer (UI Components)
+RegionAdapter.java Implementing Filterable for Search and uses a static ViewHolder.
+java
+package com.guzo.ethiopia.ui.adapter;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.Filter;
+import android.widget.Filterable;
+import android.widget.ImageView;
+import android.widget.TextView;
+import androidx.annotation.NonNull;
+import androidx.recyclerview.widget.RecyclerView;
+import com.guzo.ethiopia.R;
+import com.guzo.ethiopia.data.model.Region;
+import com.google.android.material.card.MaterialCardView;
+import java.util.ArrayList;
+import java.util.List;
+public class RegionAdapter extends RecyclerView.Adapter<RegionAdapter.ViewHolder> implements 
+Filterable {
+ private List<Region> regionList;
+ private List<Region> regionListFull;
+ private OnItemClickListener listener;
+ private OnItemLongClickListener longClickListener;
+ // Interface for click events
+ public interface OnItemClickListener {
+ void onItemClick(Region region, View sharedView);
+ }
+ 
+ public interface OnItemLongClickListener {
+ void onItemLongClick(Region region);
+ }
+ public void setOnItemClickListener(OnItemClickListener listener) {
+ this.listener = listener;
+ }
+ 
+ public void setOnItemLongClickListener(OnItemLongClickListener listener) {
+ this.longClickListener = listener;
+ }
+ // Static ViewHolder to prevent Memory Leaks
+ public static class ViewHolder extends RecyclerView.ViewHolder {
+ public TextView txtTitle;
+ public ImageView imgBanner;
+ public MaterialCardView cardView;
+ public ViewHolder(View itemView) {
+ super(itemView);
+ txtTitle = itemView.findViewById(R.id.txt_card_title);
+ imgBanner = itemView.findViewById(R.id.img_card_banner);
+ cardView = itemView.findViewById(R.id.materialCardView);
+ }
+ }
+ public RegionAdapter(List<Region> list) {
+ this.regionList = list;
+ this.regionListFull = new ArrayList<>(list);
+ }
+ @NonNull
+ @Override
+ public ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
+ View view = LayoutInflater.from(parent.getContext())
+}
+ExploreFragment.java Hosts the RecyclerView and handles networking logic.
+java
+package com.guzo.ethiopia.ui.fragment;
+import android.app.ActivityOptions;
+import android.content.Intent;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.os.Build;
+import android.os.Bundle;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.Toast;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.core.content.ContextCompat;
+import androidx.fragment.app.Fragment;
+import androidx.recyclerview.widget.GridLayoutManager;
+import androidx.recyclerview.widget.RecyclerView;
+import com.google.android.material.snackbar.Snackbar;
+import com.guzo.ethiopia.DetailsActivity;
+import com.guzo.ethiopia.R;
+import com.guzo.ethiopia.data.model.Region;
+import com.guzo.ethiopia.ui.adapter.RegionAdapter;
+import com.guzo.ethiopia.ui.dialog.OptionsBottomSheet;
+import java.util.ArrayList;
+import java.util.List;
+public class ExploreFragment extends Fragment {
+ private RecyclerView recyclerView;
+ private RegionAdapter adapter;
+ private ConnectivityManager.NetworkCallback networkCallback;
+ @Override
+ public View onCreateView(LayoutInflater inflater, ViewGroup container, Bundle savedInstanceState) {
+ View root = inflater.inflate(R.layout.fragment_explore, container, false);
+ 
+ recyclerView = root.findViewById(R.id.recycler_explore);
+ recyclerView.setLayoutManager(new GridLayoutManager(getContext(), 2));
+ 
+ setupAdapter();
+ setupNetworkMonitor();
+ 
+ return root;
+ }
+ private void setupAdapter() {
+ // Mock Data for demonstration
+ List<Region> list = new ArrayList<>();
+ list.add(new Region(1, "Simien Mountains", "Roof of Africa", R.drawable.simien, "Park"));
+ list.add(new Region(2, "Bale Mountains", "Alpine Adventures", R.drawable.bale, "Park"));
+ list.add(new Region(3, "Awash National Park", "Volcanic Wonders", R.drawable.awash, "Park"));
+ // ... add more regions
+ adapter = new RegionAdapter(list);
+ 
+ adapter.setOnItemClickListener((region, sharedView) -> {
+ Intent intent = new Intent(getActivity(), DetailsActivity.class);
+ intent.putExtra("REGION_ID", region.getId());
+ 
+ // Shared Element Transition
+ ActivityOptions options = ActivityOptions.makeSceneTransitionAnimation(
+ getActivity(), sharedView, "region_image_transition");
+ startActivity(intent, options.toBundle());
+ });
+ adapter.setOnItemLongClickListener(region -> {
+ OptionsBottomSheet bottomSheet = new OptionsBottomSheet(region);
+ bottomSheet.show(getParentFragmentManager(), "OptionsBottomSheet");
+ });
+ recyclerView.setAdapter(adapter);
+ }
+ // Version-Aware Network Monitoring
+ private void setupNetworkMonitor() {
+ ConnectivityManager cm = (ConnectivityManager) 
+requireContext().getSystemService(requireContext().CONNECTIVITY_SERVICE);
+ 
+ if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+ networkCallback = new ConnectivityManager.NetworkCallback() {
+ @Override
+ public void onLost(@NonNull Network network) {
+ showOfflineSnackbar();
+ }
+ };
+ cm.registerDefaultNetworkCallback(networkCallback);
+ } else {
+ // Legacy handling for API < 24 would involve a BroadcastReceiver
+ }
+ }
+ private void showOfflineSnackbar() {
+ if (getActivity() != null) {
+ getActivity().runOnUiThread(() -> 
+ Snackbar.make(recyclerView, "Offline Mode - Showing Local Database Only", 
+Snackbar.LENGTH_LONG).show()
+ );
+ }
+ }
+}
+3. Intents, Permissions & Services
+DetailsActivity.java Handles File I/O, Calendar, and Intents.
+java
+package com.guzo.ethiopia;
+import android.Manifest;
+import android.content.ContentResolver;
+import android.content.ContentValues;
+import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Environment;
+import android.provider.CalendarContract;
+import android.view.View;
+import android.widget.Button;
+import android.widget.ImageView;
+import android.widget.TextView;
+import android.widget.Toast;
+import androidx.annotation.Nullable;
+import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
+import com.guzo.ethiopia.data.model.Region;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.OutputStreamWriter;
+import java.util.TimeZone;
+public class DetailsActivity extends AppCompatActivity {
+ private Region region;
+ @Override
+ protected void onCreate(@Nullable Bundle savedInstanceState) {
+ super.onCreate(savedInstanceState);
+ setContentView(R.layout.activity_details);
+ // Retrieve Data safely
+ int id = getIntent().getExtras().getInt("REGION_ID", -1);
+ region = getRegionById(id); // Mock method to fetch region
+ ImageView img = findViewById(R.id.img_detail_header);
+ TextView title = findViewById(R.id.txt_detail_title);
+ 
+ // ... populate UI
+ Button btnExport = findViewById(R.id.btn_export);
+ btnExport.setOnClickListener(v -> exportItinerary());
+ 
+ Button btnCalendar = findViewById(R.id.btn_add_calendar);
+ btnCalendar.setOnClickListener(v -> addToCalendar());
+ }
+ // Pure Java File I/O
+ private void exportItinerary() {
+ try {
+ File dir = getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS);
+ File file = new File(dir, "Itinerary_" + region.getName() + ".txt");
+ 
+ FileOutputStream fos = new FileOutputStream(file);
+ OutputStreamWriter writer = new OutputStreamWriter(fos);
+ 
+ writer.write("Guzo Ethiopia Itinerary\n");
+ writer.write("Region: " + region.getName() + "\n");
+ writer.write("Description: " + region.getDescription() + "\n");
+ 
+ writer.close();
+ fos.close();
+ 
+ Toast.makeText(this, "Itinerary Saved to Documents", Toast.LENGTH_SHORT).show();
+ } catch (Exception e) {
+ e.printStackTrace();
+ }
+ }
+ // Calendar Provider Integration
+ private void addToCalendar() {
+ if (ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_CALENDAR) != 
+PackageManager.PERMISSION_GRANTED) {
+ ActivityCompat.requestPermissions(this, new 
+String[]{Manifest.permission.WRITE_CALENDAR}, 101);
+ return;
+ }
+ long startMillis = System.currentTimeMillis();
+ ContentValues values = new ContentValues();
+ values.put(CalendarContract.Events.DTSTART, startMillis);
+ values.put(CalendarContract.Events.DTEND, startMillis + 3600 * 1000);
+ values.put(CalendarContract.Events.TITLE, "Trip to " + region.getName());
+ values.put(CalendarContract.Events.DESCRIPTION, "Exploring Ethiopia with Guzo");
+ values.put(CalendarContract.Events.CALENDAR_ID, 1); // Default calendar
+ values.put(CalendarContract.Events.EVENT_TIMEZONE, TimeZone.getDefault().getID());
+ ContentResolver cr = getContentResolver();
+ Uri uri = cr.insert(CalendarContract.Events.CONTENT_URI, values);
+ if(uri != null) {
+ Toast.makeText(this, "Event Added to Calendar", Toast.LENGTH_SHORT).show();
+ }
+ }
+ 
+ private Region getRegionById(int id) {
+ // In real app, query ViewModel/Database
+ return new Region(id, "Simien Mountains", "Desc", R.drawable.simien, "Park");
+ }
+}
+AudioService.java Bound Service implementation.
+java
+package com.guzo.ethiopia.service;
+import android.app.Service;
+import android.content.Intent;
+import android.media.MediaPlayer;
+import android.os.Binder;
+import android.os.IBinder;
+import androidx.annotation.Nullable;
+import com.guzo.ethiopia.R;
+public class AudioService extends Service {
+ private MediaPlayer mediaPlayer;
+ private final IBinder binder = new LocalBinder();
+ public class LocalBinder extends Binder {
+ public AudioService getService() {
+ return AudioService.this;
+ }
+ }
+ @Override
+ public void onCreate() {
+ super.onCreate();
+ mediaPlayer = MediaPlayer.create(this, R.raw.washint_flute);
+ mediaPlayer.setLooping(true);
+ }
+ @Nullable
+ @Override
+ public IBinder onBind(Intent intent) {
+ return binder;
+ }
+ public void playMusic() {
+ if (!mediaPlayer.isPlaying()) {
+ mediaPlayer.start();
+ }
+ }
+ public void pauseMusic() {
+ if (mediaPlayer.isPlaying()) {
+ mediaPlayer.pause();
+ }
+ }
+ public void stopMusic() {
+ mediaPlayer.stop();
+ mediaPlayer.prepareAsync(); // Ready to play again
+ }
+}
+4. Background Tasks & Notifications
+DailyNotificationWorker.java WorkManager implementation for scheduled notifications.
+java
+package com.guzo.ethiopia.worker;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.content.Context;
+import android.os.Build;
+import androidx.annotation.NonNull;
+import androidx.core.app.NotificationCompat;
+import androidx.work.Worker;
+import androidx.work.WorkerParameters;
+import com.guzo.ethiopia.R;
+public class DailyNotificationWorker extends Worker {
+ public DailyNotificationWorker(@NonNull Context context, @NonNull WorkerParameters params) {
+ super(context, params);
+ }
+ @NonNull
+ @Override
+ public Result doWork() {
+ showNotification();
+ return Result.success();
+ }
+ private void showNotification() {
+ NotificationManager manager = (NotificationManager) 
+getApplicationContext().getSystemService(Context.NOTIFICATION_SERVICE);
+ 
+ if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+ NotificationChannel channel = new NotificationChannel("guzo_channel", "Guzo Alerts", 
+NotificationManager.IMPORTANCE_DEFAULT);
+ manager.createNotificationChannel(channel);
+ }
+ NotificationCompat.Builder builder = new NotificationCompat.Builder(getApplicationContext(), 
+"guzo_channel")
+ .setContentTitle("Guzo Ethiopia")
+ .setContentText("Good Morning! Ready to explore Ethiopia today?")
+ .setSmallIcon(R.drawable.ic_launcher_foreground)
+ .setPriority(NotificationCompat.PRIORITY_DEFAULT);
+ manager.notify(1, builder.build());
+ }
+}
+GuzoProvider.java Custom Content Provider.
+java
+package com.guzo.ethiopia.provider;
+import android.content.ContentProvider;
+import android.content.ContentValues;
+import android.content.UriMatcher;
+import android.database.Cursor;
+import android.net.Uri;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import com.guzo.ethiopia.data.AppDatabase;
+public class GuzoProvider extends ContentProvider {
+ public static final String AUTHORITY = "com.guzo.ethiopia.provider";
+ private static final UriMatcher matcher = new UriMatcher(UriMatcher.NO_MATCH);
+ private static final int REGIONS = 1;
+ static {
+ matcher.addURI(AUTHORITY, "regions", REGIONS);
+ }
+ @Override
+ public boolean onCreate() { return true; }
+ @Nullable
+ @Override
+ public Cursor query(@NonNull Uri uri, @Nullable String[] projection, @Nullable String selection, 
+@Nullable String[] selectionArgs, @Nullable String sortOrder) {
+ if (matcher.match(uri) == REGIONS) {
+ // Use Room's support for raw queries or SQLiteDatabase query
+ // Returning cursor safely
+ return AppDatabase.getDatabase(getContext()).query("SELECT * FROM regions", null);
+ }
+ return null;
+ }
+ // ... other required methods (insert, update, delete) return null or 0
+}
+5. Initialization & Main Logic
+MainActivity.java Handles Navigation, Startup Region, and Daily Worker Setup.
+java
+package com.guzo.ethiopia;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.os.Bundle;
+import android.view.Menu;
+import android.view.MenuInflater;
+import android.view.MenuItem;
+import androidx.appcompat.app.AppCompatActivity;
+import androidx.appcompat.app.AppCompatDelegate;
+import androidx.fragment.app.Fragment;
+import androidx.security.crypto.EncryptedSharedPreferences;
+import androidx.security.crypto.MasterKey;
+import androidx.work.ExistingPeriodicWorkPolicy;
+import androidx.work.PeriodicWorkRequest;
+import androidx.work.WorkManager;
+import com.google.android.material.bottomnavigation.BottomNavigationView;
+import com.guzo.ethiopia.ui.fragment.ExploreFragment;
+import com.guzo.ethiopia.ui.fragment.FavoritesFragment;
+import com.guzo.ethiopia.ui.fragment.SettingsFragment;
+import com.guzo.ethiopia.worker.DailyNotificationWorker;
+import java.util.concurrent.TimeUnit;
+public class MainActivity extends AppCompatActivity {
+ private SharedPreferences sharedPreferences;
+ @Override
+ protected void onCreate(Bundle savedInstanceState) {
+ // Check Dark Mode before creating activity
+ setupSharedPreferences();
+ applyTheme();
+ super.onCreate(savedInstanceState);
+ setContentView(R.layout.activity_main);
+ // Check Default Startup Region
+ if (getIntent().getExtras() == null) {
+ checkStartupRegion();
+ }
+ setupBottomNavigation();
+ scheduleDailyNotification();
+ }
+ private void setupSharedPreferences() {
+ try {
+ MasterKey masterKey = new MasterKey.Builder(this)
+ .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+ .build();
+ sharedPreferences = EncryptedSharedPreferences.create(
+ this,
+ "guzo_secret_prefs",
+ masterKey,
+ EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+ EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+ );
+ } catch (Exception e) {
+ // Fallback to regular if encryption fails (though shouldn't happen in prod)
+ sharedPreferences = getSharedPreferences("guzo_prefs", MODE_PRIVATE);
+ }
+ }
+ private void applyTheme() {
+ boolean isDark = sharedPreferences.getBoolean("dark_mode", false);
+ AppCompatDelegate.setDefaultNightMode(isDark ? AppCompatDelegate.MODE_NIGHT_YES : 
+AppCompatDelegate.MODE_NIGHT_NO);
+ return super.onOptionsItemSelected(item);
